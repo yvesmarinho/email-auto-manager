@@ -1,0 +1,6 @@
+flask==3.0.*
+gunicorn==22.*
+mysql-connector-python==9.*
+imapclient==3.*
+tldextract==5.*
+requests==2.32.*

@@ -42,12 +42,32 @@ make clean
 ```
 email-auto-manager/
 ├── .claude/            # Claude Code: commands e skills
-├── .github/            # CI/CD, agentes SpecKit
+├── .editor/            # Configurações de IDE/editor e integrações de agentes de IA
+                          (geradas automaticamente, agnóstico de ferramenta/editor específico)
+├── .git-hooks/         # Hooks personalizados para Git (gerados automaticamente)"
+├── .github/            # Workflows e ações para CI/CD (gerados automaticamente)
+├── .memory/            # Memória e contexto de agentes"
 ├── .secrets/           # Credenciais locais (não versionado, chmod 700)
+├── .specify/           # Configurações específicas do projeto (geradas automaticamente)
 ├── .vscode/            # VS Code: settings, MCP, extensions
-├── docs/               # Documentação (INDEX, TODO, SESSIONS)
+├── docs/               # Documentação geral do projeto
+├── docs/architecture/  # Documentos de arquitetura e design
+├── docs/bugs/          # Repositório de bug reports (obrigatório para cada erro encontrado)
+├── docs/debates/       # Documentação de debates técnicos
+├── docs/guides/        # Guias de como fazer tarefas comuns e boas práticas
+├── docs/reference/     # Documentação de referência (fluxos de sessão, integrações)
+├── docs/SESSIONS/      # Logs de atividades por sessão (subdiretórios YYYY-MM-DD/)
+├── schemas/            # Contratos JSON de saída versionados por SemVer (schemas/<dominio>-schema-v<major>.json),
+                          com campo schema_version obrigatório
 ├── scripts/            # Scripts de automação
-└── src/                # Código-fonte
+├── src/                # Código-fonte
+├── tests/              # Testes automatizados (pytest)"
+├── tmp/                # Arquivos temporários e logs (não versionados)"
+├── pyproject.toml      # Metadados do projeto Python, dependências, configurações (black, ruff, mypy)"
+├── Makefile            # Targets convenientes (make setup, make test, make dev, make format)"
+└── .gitignore          # Excluir .secrets/, tmp/, *.pyc, .venv/, __pycache__/"
+
+
 ```
 
 ## Sessões de Trabalho
@@ -62,7 +82,6 @@ Documentar atividades em `docs/SESSIONS/YYYY-MM-DD/`:
 - Nunca commitar arquivos em `.secrets/`
 - Seguir Conventional Commits: `feat`, `fix`, `docs`, `chore`, etc.
 - Rodar `make lint` antes de cada commit
-- Credenciais HTTP sempre via Python + requests (nunca curl com tokens)
 
 <!-- SPECKIT START -->
 For additional context about technologies to be used, project structure,

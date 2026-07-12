@@ -1,0 +1,152 @@
+# ============================================================================
+# Sistema de Gerenciamento de E-mails v2
+# Correções: GAP-05 (n8n em Postgres, não MySQL), GAP-18 (serviços Python
+# no compose, gunicorn), GAP-19 (env_file, MySQL sem porta exposta ao host)
+# Comando: docker compose up -d
+# ============================================================================
+
+services:
+
+  mysql:
+    image: mysql:8.0
+    container_name: email_mgmt_mysql
+    env_file: .env
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --event-scheduler=ON
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./sql/schema_v2.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    # GAP-19: sem "ports" - MySQL acessível só pela rede interna.
+    # Para administrar do host use: docker compose exec mysql mysql -u...
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost",
+             "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 20s
+      retries: 10
+    networks: [email_net]
+    logging: &default_logging
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  postgres:
+    # GAP-05: banco INTERNO do n8n (n8n >= 1.0 só suporta SQLite/Postgres)
+    image: postgres:16-alpine
+    container_name: email_mgmt_postgres
+    env_file: .env
+    environment:
+      POSTGRES_DB: ${N8N_PG_DATABASE}
+      POSTGRES_USER: ${N8N_PG_USER}
+      POSTGRES_PASSWORD: ${N8N_PG_PASSWORD}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${N8N_PG_USER} -d ${N8N_PG_DATABASE}"]
+      interval: 5s
+      timeout: 10s
+      retries: 10
+    networks: [email_net]
+    logging: *default_logging
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: email_mgmt_n8n
+    env_file: .env
+    environment:
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=${N8N_PG_DATABASE}
+      - DB_POSTGRESDB_USER=${N8N_PG_USER}
+      - DB_POSTGRESDB_PASSWORD=${N8N_PG_PASSWORD}
+      - N8N_HOST=${N8N_HOST}
+      - N8N_PORT=5678
+      - GENERIC_TIMEZONE=America/Sao_Paulo
+      - TZ=America/Sao_Paulo
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      # GAP-21: sem execuções concorrentes do mesmo workflow
+      - N8N_CONCURRENCY_PRODUCTION_LIMIT=1
+    ports:
+      - "${N8N_BIND_ADDR}:5678:5678"   # definir loopback no .env; publique via Traefik
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+    networks: [email_net]
+    logging: *default_logging
+
+  imap-agent:
+    build:
+      context: ./services
+      dockerfile: Dockerfile
+    container_name: email_mgmt_imap_agent
+    command: gunicorn -w 2 -b 0.0.0.0:5100 --timeout 120 imap_service:app
+    env_file: .env
+    environment:
+      - IMAP_HOST=${IMAP_HOST}
+      - IMAP_PORT=${IMAP_PORT}
+      - IMAP_USER=${IMAP_USER}
+      - IMAP_PASSWORD=${IMAP_PASSWORD}
+      - IMAP_AGENT_API_KEY=${IMAP_AGENT_API_KEY}
+      - IMAP_AGENT_LOG=/logs/imap_agent.log
+    volumes:
+      - service_logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request;urllib.request.urlopen('http://localhost:5100/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks: [email_net]
+    logging: *default_logging
+
+  approval-service:
+    build:
+      context: ./services
+      dockerfile: Dockerfile
+    container_name: email_mgmt_approval
+    command: gunicorn -w 2 -b 0.0.0.0:5200 --timeout 60 approval_service:app
+    env_file: .env
+    environment:
+      - MYSQL_HOST=mysql
+      - MYSQL_DATABASE=${MYSQL_DATABASE}
+      - MYSQL_USER=${MYSQL_USER}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+      - APPROVAL_SECRET_KEY=${APPROVAL_SECRET_KEY}
+      - APPROVAL_API_KEY=${APPROVAL_API_KEY}
+      - APPROVAL_BASE_URL=${APPROVAL_BASE_URL}
+      - N8N_WF3_WEBHOOK=${N8N_WF3_WEBHOOK}
+      - APPROVAL_LOG=/logs/approval_service.log
+    volumes:
+      - service_logs:/logs
+    depends_on:
+      mysql:
+        condition: service_healthy
+    # Sem ports: publique via Traefik (labels abaixo) - o link do e-mail
+    # precisa de HTTPS público em ${APPROVAL_BASE_URL}
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.approval.rule=Host(`approval.empresa.com`)"
+      - "traefik.http.routers.approval.entrypoints=websecure"
+      - "traefik.http.routers.approval.tls.certresolver=letsencrypt"
+      - "traefik.http.services.approval.loadbalancer.server.port=5200"
+    networks: [email_net]
+    logging: *default_logging
+
+volumes:
+  mysql_data:
+  pg_data:
+  service_logs:
+
+networks:
+  email_net:
+    driver: bridge
