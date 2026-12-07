@@ -278,6 +278,18 @@ def _session() -> ImapSession:
 # ============================================================================
 # AUTENTICAÇÃO E HELPERS HTTP
 # ============================================================================
+def _log_safe(value: Any) -> str:
+    """
+    Neutraliza quebras de linha antes de logar dado vindo da requisição
+    (evita forjar linhas de log — CodeQL ``py/log-injection``).
+
+    >>> _log_safe("a\\r\\nINFO forjado")
+    'aINFO forjado'
+    >>> _log_safe(42)
+    '42'
+    """
+    return str(value).replace("\r", "").replace("\n", "")
+
 
 def require_api_key(f):
     """Decorator: valida ``X-Api-Key`` em tempo constante."""
@@ -285,7 +297,8 @@ def require_api_key(f):
     def wrapper(*args, **kwargs):
         provided = request.headers.get("X-Api-Key", "")
         if not API_KEY or not hmac.compare_digest(provided, API_KEY):
-            logger.warning("API key inválida de %s em %s", request.remote_addr, request.path)
+            logger.warning("API key inválida de %s em %s",
+                           _log_safe(request.remote_addr), _log_safe(request.path))
             return jsonify({"error": "unauthorized"}), 401
         return f(*args, **kwargs)
     return wrapper
@@ -346,7 +359,7 @@ def list_folders():
         return jsonify({"folders": folders, "count": len(folders)}), 200
     except Exception as exc:
         logger.error("Erro em /folders: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"error": "erro interno"}), 500
 
 
 @app.route("/folders/create", methods=["POST"])
@@ -364,20 +377,21 @@ def create_folder():
         folder = validate_folder_name(data["folder_path"])
         with _session() as c:
             if c.folder_exists(folder):
-                logger.info("Pasta já existe: %s", folder)
+                logger.info("Pasta já existe: %s", _log_safe(folder))
                 return jsonify({"created": False, "exists": True, "folder": folder}), 200
             c.create_folder(folder)
             try:
                 c.subscribe_folder(folder)
             except Exception as e:
                 logger.warning("subscribe_folder falhou (não fatal): %s", e)
-        logger.info("Pasta criada: %s", folder)
+        logger.info("Pasta criada: %s", _log_safe(folder))
         return jsonify({"created": True, "exists": False, "folder": folder}), 201
     except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
+        logger.warning("Nome de pasta rejeitado: %s", _log_safe(exc))
+        return jsonify({"error": "nome de pasta inválido"}), 400
     except Exception as exc:
         logger.error("Erro em /folders/create: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"error": "erro interno"}), 500
 
 
 @app.route("/messages/fetch", methods=["POST"])
@@ -425,11 +439,11 @@ def fetch_messages():
                         })
                     except Exception as exc:  # 1 e-mail podre não derruba o lote
                         logger.error("Falha ao parsear UID %s: %s", uid, exc)
-        logger.info("fetch %s: %d mensagens", data["folder"], len(messages))
+        logger.info("fetch %s: %d mensagens", _log_safe(data["folder"]), len(messages))
         return jsonify({"messages": messages, "count": len(messages)}), 200
     except Exception as exc:
         logger.error("Erro em /messages/fetch: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"error": "erro interno"}), 500
 
 
 def _extract_text_body(msg: email.message.Message) -> str:
@@ -477,7 +491,7 @@ def move_message():
             target = data["target_folder"]
             if not c.folder_exists(target):
                 c.create_folder(target)
-                logger.info("Pasta destino criada on-the-fly: %s", target)
+                logger.info("Pasta destino criada on-the-fly: %s", _log_safe(target))
             c.select_folder(data["folder"], readonly=False)
             uid = [int(data["uid_int"])]
             if c.has_capability("MOVE"):
@@ -486,11 +500,12 @@ def move_message():
                 c.copy(uid, target)
                 c.delete_messages(uid)
                 c.expunge()
-        logger.info("UID %s: %s -> %s", data["uid_int"], data["folder"], target)
+        logger.info("UID %s: %s -> %s",
+                    _log_safe(data["uid_int"]), _log_safe(data["folder"]), _log_safe(target))
         return jsonify({"moved": True, "uid": data["uid_int"], "target": target}), 200
     except Exception as exc:
         logger.error("Erro em /messages/move: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc), "moved": False}), 500
+        return jsonify({"error": "erro interno", "moved": False}), 500
 
 
 @app.route("/messages/move-by-domain", methods=["POST"])
@@ -537,11 +552,11 @@ def move_by_domain():
                         c.delete_messages(to_move)
                         c.expunge()
                     moved = len(to_move)
-        logger.info("move-by-domain %s: %d movidos, %d erros", domain, moved, errors)
+        logger.info("move-by-domain %s: %d movidos, %d erros", _log_safe(domain), moved, errors)
         return jsonify({"moved": moved, "errors": errors}), 200
     except Exception as exc:
         logger.error("Erro em /messages/move-by-domain: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"error": "erro interno"}), 500
 
 
 @app.route("/quarantine/purge", methods=["POST"])
@@ -569,11 +584,11 @@ def purge_quarantine():
             if uids:
                 c.delete_messages(uids)
                 c.expunge()
-        logger.info("Purge quarentena: %d mensagens (> %d dias)", len(uids), days)
+        logger.info("Purge quarentena: %d mensagens (> %s dias)", len(uids), _log_safe(days))
         return jsonify({"purged": len(uids), "cutoff": cutoff.isoformat()}), 200
     except Exception as exc:
         logger.error("Erro em /quarantine/purge: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"error": "erro interno"}), 500
 
 
 @app.errorhandler(404)

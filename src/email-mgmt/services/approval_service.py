@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import html
 import json
 import logging
 import os
@@ -97,6 +98,19 @@ def _conn():
     if _pool is None:
         raise RuntimeError("Pool MySQL não inicializado")
     return _pool.get_connection()
+
+
+def _log_safe(value: Any) -> str:
+    """
+    Neutraliza quebras de linha antes de logar dado vindo da requisição
+    (evita forjar linhas de log — CodeQL ``py/log-injection``).
+
+    >>> _log_safe("a\\r\\nINFO forjado")
+    'aINFO forjado'
+    >>> _log_safe(42)
+    '42'
+    """
+    return str(value).replace("\r", "").replace("\n", "")
 
 
 def _get_param(key: str, default: int) -> int:
@@ -191,7 +205,7 @@ def build_vote_page(domain: str, requester: str, subject: str,
     for label, v in (("domain", domain), ("token", token), ("member", member)):
         if not isinstance(v, str) or not v:
             raise ValueError(f"parâmetro obrigatório vazio: {label}")
-    esc = lambda s: (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    esc = lambda s: html.escape(s or "", quote=True)
     return f"""<!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -240,7 +254,7 @@ def build_notification_email(domain: str, requester: str, subject: str,
     for label, v in (("domain", domain), ("vote_url", vote_url), ("member", member)):
         if not isinstance(v, str) or not v:
             raise ValueError(f"parâmetro obrigatório vazio: {label}")
-    esc = lambda s: (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    esc = lambda s: html.escape(s or "", quote=True)
     return f"""<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"></head>
 <body style="font-family:Arial,sans-serif;color:#333;margin:0;padding:0;background:#f0f2f5">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
@@ -279,7 +293,8 @@ def require_api_key(f):
     def wrapper(*args, **kwargs):
         provided = request.headers.get("X-Api-Key", "")
         if not API_KEY or not hmac.compare_digest(provided, API_KEY):
-            logger.warning("API key inválida de %s em %s", request.remote_addr, request.path)
+            logger.warning("API key inválida de %s em %s",
+                           _log_safe(request.remote_addr), _log_safe(request.path))
             return jsonify({"error": "unauthorized"}), 401
         return f(*args, **kwargs)
     return wrapper
@@ -357,11 +372,11 @@ def build_notifications(request_id: int):
             "IF(notification_sent, 1, 0) WHERE id=%s", (request_id,))
         cn.commit()
         cur.close(); cn.close()
-        logger.info("Notificações geradas: request=%s membros=%d", request_id, len(emails))
+        logger.info("Notificações geradas: request=%s membros=%d", _log_safe(request_id), len(emails))
         return jsonify({"emails": emails, "count": len(emails)}), 200
     except (MySQLError, json.JSONDecodeError, ValueError) as exc:
         logger.error("Erro em notifications: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"error": "erro interno"}), 500
 
 
 @app.route("/approval", methods=["GET"])
@@ -390,7 +405,7 @@ def vote_page():
         if row["expires_at"] < datetime.now():
             return "<h1>Link expirado. Aguarde o próximo lembrete.</h1>", 410
         if row["decision_status"] != "pending":
-            return f"<h1>Solicitação já decidida: {row['decision_status']}</h1>", 200
+            return f"<h1>Solicitação já decidida: {html.escape(str(row['decision_status']))}</h1>", 200
         return build_vote_page(
             row["domain_name"], row["first_sender_email"] or "-",
             (row["first_subject"] or "-")[:200], token,
@@ -425,7 +440,7 @@ def register_vote():
             return "<h1>Link inválido, usado ou expirado</h1>", 410
         if row["decision_status"] != "pending":
             cn.rollback(); cur.close(); cn.close()
-            return f"<h1>Solicitação já decidida: {row['decision_status']}</h1>", 200
+            return f"<h1>Solicitação já decidida: {html.escape(str(row['decision_status']))}</h1>", 200
 
         req_id, member = row["pending_request_id"], row["responder_email"]
         cur.execute(
@@ -465,12 +480,14 @@ def register_vote():
 
         if consolidated:
             _trigger_wf3(req_id, row["domain_name"], decision)
-            msg = f"Quórum atingido: domínio <strong>{row['domain_name']}</strong> → {decision}."
+            msg = (f"Quórum atingido: domínio <strong>{html.escape(row['domain_name'])}</strong>"
+                   f" → {html.escape(decision)}.")
         elif decision is not None:
             msg = "Decisão já consolidada por outro voto simultâneo."
         else:
-            msg = f"Voto registrado ({action}). Aguardando quórum de {quorum}."
-        logger.info("Voto: req=%s membro=%s ação=%s consolidado=%s", req_id, member, action, consolidated)
+            msg = f"Voto registrado ({html.escape(action)}). Aguardando quórum de {quorum}."
+        logger.info("Voto: req=%s membro=%s ação=%s consolidado=%s",
+                    _log_safe(req_id), _log_safe(member), _log_safe(action), consolidated)
         return (f"<html><body style='font-family:Arial;padding:40px;text-align:center'>"
                 f"<h1>✅ Voto registrado</h1><p>{msg}</p></body></html>"), 200
     except MySQLError as exc:
@@ -520,7 +537,7 @@ def api_pending():
         return jsonify({"count": len(rows), "pending": rows}), 200
     except MySQLError as exc:
         logger.error("Erro em api_pending: %s", exc, exc_info=True)
-        return jsonify({"error": str(exc)}), 500
+        return jsonify({"error": "erro interno"}), 500
 
 
 @app.errorhandler(404)
